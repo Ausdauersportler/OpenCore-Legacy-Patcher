@@ -239,7 +239,8 @@ class BuildGraphicsAudio:
             build_support.enable_kext("WhateverGreen.kext", self.constants.whatevergreen_navi_version, self.constants.whatevergreen_navi_path)
 
         is_rx5500xt = not self.constants.custom_model and self.computer.dgpu.device_id == 0x7340
-        if is_rx5500xt or self.constants.imac_model == "Navi":
+        is_manual_navi = self.constants.metal_build is True and self.constants.imac_vendor == "AMD" and self.constants.imac_model == "Navi"
+        if is_rx5500xt or is_manual_navi:
             whatevergreen["MaxKernel"] = "24.99.99"
 
         if self.model == "iMac9,1":
