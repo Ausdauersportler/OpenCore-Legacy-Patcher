@@ -1,5 +1,5 @@
 diff --git a/WhateverGreen/kern_rad.cpp b/WhateverGreen/kern_rad.cpp
-index b4f271f..162dc82 100644
+index 3e8d9ea..119289e 100644
 --- a/WhateverGreen/kern_rad.cpp
 +++ b/WhateverGreen/kern_rad.cpp
 @@ -8,6 +8,7 @@
@@ -10,7 +10,20 @@ index b4f271f..162dc82 100644
  #include <IOKit/IOService.h>
  
  #include <Availability.h>
-@@ -190,1015 +191,2399 @@ void RAD::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
+@@ -127,6 +128,12 @@ void RAD::init(bool enableNavi10Bkl) {
+ 		lilu.onKextLoadForce(&kextPolarisController);
+ 
+ 	initHardwareKextMods();
++#ifdef DEBUG
++	const auto &x6000 = kextRadeonHardware[IndexRadeonHardwareX6000];
++	SYSLOG("rad", "RAD::init: Darwin %u, Navi backlight/AMDRadeonX6000Framebuffer monitoring=%d, AMDRadeonX6000 accelerator monitoring=%d",
++		   getKernelVersion(), enableNavi10Bkl,
++		   maxHardwareKexts > IndexRadeonHardwareX6000 && !x6000.sys[KernelPatcher::KextInfo::Disabled]);
++#endif
+ 
+ 	//FIXME: autodetect?
+ 	uint32_t powerGatingMask = 0;
+@@ -195,1015 +202,2407 @@ void RAD::processKernel(KernelPatcher &patcher, DeviceInfo *info) {
  }
  
  void RAD::updatePwmMaxBrightnessFromInternalDisplay() {
@@ -2135,84 +2148,75 @@ index b4f271f..162dc82 100644
 -			}
 +bool RAD::processKext(KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
 +    if (kextRadeonX6000Framebuffer.loadIndex == index) {
-+        SYSLOG("igfx", "RAD::processKext, index: %lu, address: %p, size: %lu", index, address, size);
++#ifdef DEBUG
++        SYSLOG("rad", "RAD::processKext: AMDRadeonX6000Framebuffer loaded (index %zu, image size 0x%zx, Darwin %u)",
++               index, size, getKernelVersion());
++#endif
 +        if (getKernelVersion() >= KernelVersion::Monterey) {
++            using BacklightPrologue = uint8_t[20];
++            static constexpr BacklightPrologue dpchi_expect = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x49, 0x89, 0xFD, 0x4C, 0x8D, 0x45 };
++            static constexpr BacklightPrologue ddsb_expect = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x41, 0x89, 0xF7, 0x49, 0x89, 0xFE };
++            static constexpr BacklightPrologue dpchiTahoe25G332 = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x83, 0xEC, 0x10, 0x48, 0x89, 0xFB, 0x4C, 0x8D };
++            static constexpr BacklightPrologue ddsbTahoe25G332 = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x41, 0x89, 0xF6, 0x48, 0x89, 0xFB };
++            static constexpr struct {
++                const char *name;
++                size_t dpchiOffset;
++                size_t ddsbOffset;
++                const BacklightPrologue &dpchiExpect;
++                const BacklightPrologue &ddsbExpect;
++            } profiles[] = {
++                {"Monterey (4.0.8)", 0x12CB94, 0x12CFC9, dpchi_expect, ddsb_expect},
++                {"Ventura", 0x12E73F, 0x12EB74, dpchi_expect, ddsb_expect},
++                {"Sonoma", 0x12D99F, 0x12DDD8, dpchi_expect, ddsb_expect},
++                {"Sequoia", 0x12DA0F, 0x12DE48, dpchi_expect, ddsb_expect},
++                {"Tahoe (7.0.1, earlier)", 0x12DCB3, 0x12E0EC, dpchi_expect, ddsb_expect},
++                {"Tahoe 26.7.2 (25G332, 7.0.1)", 0x12DA53, 0x12DE8C, dpchiTahoe25G332, ddsbTahoe25G332},
++            };
++
++            const auto *image = reinterpret_cast<const uint8_t *>(address);
++            const auto *profile = profiles;
++            const auto *end = profiles + arrsize(profiles);
++            for (; profile != end; ++profile) {
++                if (profile->dpchiOffset + sizeof(profile->dpchiExpect) <= size &&
++                    profile->ddsbOffset + sizeof(profile->ddsbExpect) <= size &&
++                    memcmp(image + profile->dpchiOffset, profile->dpchiExpect, sizeof(profile->dpchiExpect)) == 0 &&
++                    memcmp(image + profile->ddsbOffset, profile->ddsbExpect, sizeof(profile->ddsbExpect)) == 0)
++                    break;
++            }
++
++            if (profile == end) {
++                SYSLOG("rad", "AMDRadeonX6000Framebuffer: no matching Navi backlight profile (Darwin %u, image size 0x%zx); skipping hooks",
++                       getKernelVersion(), size);
++                return false;
++            }
++
++            SYSLOG("rad", "AMDRadeonX6000Framebuffer: matched %s Navi backlight profile (panel init +0x%zx, backlight setter +0x%zx, Darwin %u)",
++                   profile->name, profile->dpchiOffset, profile->ddsbOffset, getKernelVersion());
++
++            orgDcePanelCntlHwInit = patcher.routeFunction(address + profile->dpchiOffset,
++                reinterpret_cast<mach_vm_address_t>(wrapDcePanelCntlHwInit), true);
++            if (patcher.getError() != KernelPatcher::Error::NoError) {
++                SYSLOG("rad", "AMDRadeonX6000Framebuffer: failed to route _dce_panel_cntl_hw_init (%d); skipping backlight setter and attribute hooks",
++                       patcher.getError());
++                patcher.clearError();
++                return false;
++            }
++            orgDceDriverSetBacklight = reinterpret_cast<t_DceDriverSetBacklight>(address + profile->ddsbOffset);
++
 +            KernelPatcher::RouteRequest requests[] = {
 +                {"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer25setAttributeForConnectionEijm", wrapAMDRadeonX6000AmdRadeonFramebufferSetAttribute, orgAMDRadeonX6000AmdRadeonFramebufferSetAttribute},
 +                {"__ZN35AMDRadeonX6000_AmdRadeonFramebuffer25getAttributeForConnectionEijPm", wrapAMDRadeonX6000AmdRadeonFramebufferGetAttribute, orgAMDRadeonX6000AmdRadeonFramebufferGetAttribute},
-+                //{"__ZN24AMDRadeonX6000_AmdLogger13setDebugLevelE11LogSeverity", Wrap_AMDRadeonX6000_AmdLogger_setDebugLevel, Orig_AMDRadeonX6000_AmdLogger_setDebugLevel},
-+                //{"__ZN34AMDRadeonX6000_AmdInterruptManager15sleepInterruptsEv", Wrap_AMDRadeonX6000_AmdInterruptManager_sleepInterrupts, Orig_AMDRadeonX6000_AmdInterruptManager_sleepInterrupts},
 +            };
 +
-+            if (!patcher.routeMultiple(index, requests, address, size, true, true))
-+                SYSLOG("igfx", "Failed to route redeon x6000 gpu tracing.");
-+            
-+            SYSLOG("igfx", "route _dce_panel_cntl_hw_init");
-+            mach_vm_address_t dpchi_cal = address + 0x12CB94; // For Monterey
-+            if (getKernelVersion() >= KernelVersion::Ventura) {
-+                dpchi_cal = address + 0x12EC5F; // For Ventura
++            if (!patcher.routeMultiple(index, requests, address, size, true, true)) {
++                SYSLOG("rad", "AMDRadeonX6000Framebuffer: failed to route Navi attribute hooks (%d)", patcher.getError());
 +            }
-+            
-+            // Verify the expect code of the destinate address, otherwise will not call to prevent kernel panic
-+            const uint8_t dpchi_expect[] = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x49, 0x89, 0xFD, 0x4C, 0x8D, 0x45 };
-+            unsigned char* dpchi_cal_charp = (unsigned char*)dpchi_cal;
-+            bool expect_match = true;
-+            for (int i = 0; i < 20; i++) {
-+                //SYSLOG("igfx", "%d => %x", i, dpchi_cal_charp[i]);
-+                if (dpchi_cal_charp[i] != dpchi_expect[i]) {
-+                    SYSLOG("igfx", "_dce_panel_cntl_hw_init dismatch: %d => %x != %x", i, dpchi_cal_charp[i], dpchi_expect[i]);
-+                    expect_match = false;
-+                    break;
-+                }
-+            }
-+            
-+            if (expect_match) {
-+                orgDcePanelCntlHwInit = patcher.routeFunction(dpchi_cal, reinterpret_cast<mach_vm_address_t>(wrapDcePanelCntlHwInit), true);
-+                if (patcher.getError() == KernelPatcher::Error::NoError) {
-+                    DBGLOG("igfx", "routed _dce_panel_cntl_hw_init");
-+                } else {
-+                    SYSLOG("igfx", "failed to route _dce_panel_cntl_hw_init %d", patcher.getError());
-+                    patcher.clearError();
-+                }
-+                
-+                mach_vm_address_t ddsb_cal = address + 0x12CFC9;
-+                if (getKernelVersion() >= KernelVersion::Ventura) {
-+                    ddsb_cal = address + 0x12F094;
-+                }
-+                SYSLOG("igfx", "got Monterey _dce_driver_set_backlight address: %p", ddsb_cal);
-+                const uint8_t ddsb_expect[] = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x41, 0x89, 0xF7, 0x49, 0x89, 0xFE };
-+                unsigned char* ddsb_cal_charp = (unsigned char*)ddsb_cal;
-+                expect_match = true;
-+                for (int i = 0; i < 20; i++) {
-+                    //SYSLOG("igfx", "%d => %x", i, dpchi_cal_charp[i]);
-+                    if (ddsb_cal_charp[i] != ddsb_expect[i]) {
-+                        SYSLOG("igfx", "_dce_driver_set_backlight dismatch: %d => %x != %x", i, ddsb_cal_charp[i], ddsb_expect[i]);
-+                        expect_match = false;
-+                        break;
-+                    }
-+                }
-+                
-+                //for (int i = 0; i < 0x200000; i++) {
-+                //    ddsb_cal_charp = (unsigned char*)(address + i);
-+                //    int j = 0;
-+                //    for (j = 0; j < 20; j++) {
-+                //        //SYSLOG("igfx", "%d => %x", i, dpchi_cal_charp[i]);
-+                //        if (ddsb_cal_charp[j] != ddsb_expect[j]) {
-+                //            //SYSLOG("igfx", "_dce_panel_cntl_hw_init dismatch: %d => %x != %x", i, dpchi_cal_charp[i], dpchi_expect[i]);
-+                //            //expect_match = false;
-+                //            break;
-+                //        }
-+                //    }
-+                //    if (j == 20) {
-+                //        SYSLOG("igfx", "found address %u", i);
-+                //    }
-+                //}
-+                
-+                if (expect_match) {
-+                    orgDceDriverSetBacklight = reinterpret_cast<t_DceDriverSetBacklight>(ddsb_cal);
-+                }
-+            }
-+            
++#ifdef DEBUG
++            SYSLOG("rad", "AMDRadeonX6000Framebuffer: panel init routed, backlight setter resolved; attribute routes installed: set=%d get=%d",
++                   orgAMDRadeonX6000AmdRadeonFramebufferSetAttribute != 0, orgAMDRadeonX6000AmdRadeonFramebufferGetAttribute != 0);
++#endif
++
++
 +            /*SYSLOG("igfx", "route _dm_logger_write");
 +            mach_vm_address_t dlw_cal = address + 0x169117;
 +            const uint8_t dlw_expect[] = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x04, 0x00, 0x00 };
@@ -2316,6 +2320,9 @@ index b4f271f..162dc82 100644
 +            patcher.clearError();
 +            return false;
 +        }
++#ifdef DEBUG
++        SYSLOG("rad", "RAD::processKext: AMDRadeonX6000Framebuffer processing complete; this does not confirm PPLIB accelerator attachment");
++#endif
 +    }
 +    
 +    if (kextRadeonFramebuffer.loadIndex == index) {
@@ -2331,6 +2338,9 @@ index b4f271f..162dc82 100644
 +    }
 +
 +    if (kextRadeonSupport.loadIndex == index) {
++#ifdef DEBUG
++        SYSLOG("rad", "RAD::processKext: AMD support driver loaded (index %zu); processing connector overrides", index);
++#endif
 +        processConnectorOverrides(patcher, address, size, true);
 +
 +        if (getKernelVersion() > KernelVersion::Mojave ||
@@ -2533,6 +2543,12 @@ index b4f271f..162dc82 100644
 +void RAD::processHardwareKext(KernelPatcher &patcher, size_t hwIndex, mach_vm_address_t address, size_t size) {
 +    auto getFrame = getFrameBufferProcNames[hwIndex];
 +    auto &hardware = kextRadeonHardware[hwIndex];
++#ifdef DEBUG
++    const bool isX6000 = hwIndex == IndexRadeonHardwareX6000;
++    if (isX6000)
++        SYSLOG("rad", "RAD::processHardwareKext: AMDRadeonX6000 accelerator kext loaded (index %zu, image size 0x%zx); framebuffer load observed=%d",
++               hardware.loadIndex, size, kextRadeonX6000Framebuffer.loadIndex != KernelPatcher::KextInfo::Unloaded);
++#endif
 +
 +    // Fix boot and wake to black screen
 +    for (size_t j = 0; j < MaxGetFrameBufferProcs && getFrame[j] != nullptr; j++) {
@@ -2591,6 +2607,11 @@ index b4f271f..162dc82 100644
 +        KernelPatcher::RouteRequest request(getHWInfoProcNames[hwIndex], wrapGetHWInfo[hwIndex], orgGetHWInfo[hwIndex]);
 +        patcher.routeMultiple(hardware.loadIndex, &request, 1, address, size);
 +    }
++#ifdef DEBUG
++    if (isX6000)
++        SYSLOG("rad", "RAD::processHardwareKext: AMDRadeonX6000 accelerator processing complete (patcher error %d); load does not imply PPLIB attachment",
++               patcher.getError());
++#endif
 +}
  
 -	return code;
