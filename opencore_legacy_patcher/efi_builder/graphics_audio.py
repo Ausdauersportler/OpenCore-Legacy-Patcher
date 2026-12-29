@@ -232,16 +232,22 @@ class BuildGraphicsAudio:
         """
 
         logging.info("- Adding AMD DRM patches")
-        if not support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("WhateverGreen.kext")["Enabled"] is True:
+        build_support = support.BuildSupport(self.model, self.constants, self.config)
+        whatevergreen = build_support.get_kext_by_bundle_path("WhateverGreen.kext")
+        if not whatevergreen["Enabled"] is True:
             # Ensure WEG is enabled as we need if for Backlight patching
-            support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_navi_version, self.constants.whatevergreen_navi_path)
+            build_support.enable_kext("WhateverGreen.kext", self.constants.whatevergreen_navi_version, self.constants.whatevergreen_navi_path)
+
+        is_rx5500xt = not self.constants.custom_model and self.computer.dgpu.device_id == 0x7340
+        if is_rx5500xt or self.constants.imac_model == "Navi":
+            whatevergreen["MaxKernel"] = "24.99.99"
 
         if self.model == "iMac9,1":
             logging.info("- Adding iMac9,1 Brightness Control and DRM patches")
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("BacklightInjector.kext", self.constants.backlight_injectorA_version, self.constants.backlight_injectorA_path)
 
         if not self.constants.custom_model:
-            if self.computer.dgpu.device_id == 0x7340:
+            if is_rx5500xt:
                 logging.info(f"- Adding AMD RX5500XT vBIOS injection")
                 self.config["DeviceProperties"]["Add"][backlight_path] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1, "ATY,bin_image": binascii.unhexlify(video_bios_data.RX5500XT_64K) }
                 logging.info(f"- Adding AMD RX5500XT boot-args")
