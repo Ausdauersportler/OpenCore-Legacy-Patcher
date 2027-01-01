@@ -36,8 +36,8 @@ class GenerateDefaults:
         # Reset Variables
         self.constants.sip_status = True
         self.constants.secure_status = False
-        self.constants.disable_cs_lv = False
-        self.constants.disable_amfi = False
+        self.constants.disable_cs_lv = True
+        self.constants.disable_amfi = True
         self.constants.fu_status = False
 
         # Reset Variables - GUI override
@@ -60,8 +60,8 @@ class GenerateDefaults:
         self.constants.disable_connectdrivers = False
         self.constants.amd_gop_injection = False
         self.constants.nvidia_kepler_gop_injection = False
-        self.constants.disable_cs_lv = False
-        self.constants.disable_amfi = False
+        self.constants.disable_cs_lv = True
+        self.constants.disable_amfi = True
         self.constants.secure_status = False
         self.constants.serial_settings = "None"
         self.constants.override_smbios = "Default"
@@ -388,8 +388,10 @@ class GenerateDefaults:
         # (but do we really care? this is just a simple check)
         # Note: the cert will change
 
-        self.constants.disable_amfi = False
-        self.constants.disable_cs_lv = False
+        # Fork GitHub Actions builds sign PatcherSupportPkg binaries with an
+        # ephemeral self-signed certificate that AMFIPass does not trust, so
+        # keep disable_amfi (amfi=0x80) and disable_cs_lv enabled by default.
+        return
 
 
     def _load_gui_defaults(self) -> None:

@@ -200,8 +200,8 @@ class Constants:
         self.sip_status:     bool = True  #  System Integrity Protection
         self.secure_status:  bool = False  # Secure Boot Model
         self.vault:          bool = False  # EFI Vault
-        self.disable_cs_lv:  bool = False  # Disable Library validation
-        self.disable_amfi:   bool = False  # Disable AMFI
+        self.disable_cs_lv:  bool = True   # Disable Library validation
+        self.disable_amfi:   bool = True   # Disable AMFI
 
         ## OS Settings
         self.os_support:        float = 12.0
