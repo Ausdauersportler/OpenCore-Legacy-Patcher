@@ -77,7 +77,7 @@ class AMDVega(BaseHardware):
             "AMD Vega": {
                 PatchType.OVERWRITE_SYSTEM_VOLUME: {
                     "/System/Library/Extensions": {
-                        "AMDRadeonX5000.kext":            self._resolve_monterey_framebuffers(),
+                        **({"AMDRadeonX5000.kext": self._resolve_monterey_framebuffers()} if self._xnu_major < os_data.tahoe else {}),
 
                         "AMDRadeonVADriver2.bundle":      "12.5-25" if self._xnu_major >= os_data.tahoe else "12.5",
                         "AMDRadeonX5000GLDriver.bundle":  "12.5-25" if self._xnu_major >= os_data.tahoe else "12.5",
