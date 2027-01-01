@@ -236,6 +236,15 @@ class BuildGraphicsAudio:
             # Ensure WEG is enabled as we need if for Backlight patching
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_navi_version, self.constants.whatevergreen_navi_path)
 
+        if self.model.startswith("iMac") and (
+            (self.constants.metal_build and self.constants.imac_model == "Navi") or
+            (not self.constants.custom_model and self.computer.dgpu.arch == device_probe.AMD.Archs.Navi)
+        ):
+            nvram = self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]
+            if not any(arg.startswith("radbklmax=") for arg in nvram["boot-args"].split()):
+                logging.info("- Adding radbklmax=75 boot-arg")
+                nvram["boot-args"] += " radbklmax=75"
+
         if self.model == "iMac9,1":
             logging.info("- Adding iMac9,1 Brightness Control and DRM patches")
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("BacklightInjector.kext", self.constants.backlight_injectorA_version, self.constants.backlight_injectorA_path)

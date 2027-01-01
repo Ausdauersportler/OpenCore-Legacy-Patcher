@@ -6,14 +6,17 @@ import atexit
 import logging
 import subprocess
 
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from . import network_handler
 
 from .. import constants
 
 from ..sys_patch import sys_patch_helpers
-from ..efi_builder import build
+from ..efi_builder import build, graphics_audio
 from ..support import subprocess_wrapper
 
 from ..datasets import (
@@ -308,10 +311,50 @@ class PatcherValidation:
                 logging.info(f"  {file}")
 
 
+    def _validate_navi_backlight(self) -> None:
+        """
+        Validate boot-args for automatically detected and manually selected Navi MXM GPUs
+        """
+
+        stock_gpu = example_data.iMac.iMac122_Upgraded.dgpu
+        navi_gpu = replace(stock_gpu, device_id=0x73FF)
+        navi_bridge_gpu = replace(navi_gpu, pci_path=stock_gpu.pci_path + "/Pci(0x0,0x0)/Pci(0x0,0x0)")
+        guid = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
+        cases = (
+            ("iMac12,2", navi_gpu, navi_gpu, "", False, "-v", ["radbklmax=75"]),
+            ("iMac12,2", stock_gpu, navi_bridge_gpu, "", False, "", ["radbklmax=75"]),
+            ("iMac12,2", None, None, "iMac12,2", True, "", ["radbklmax=75"]),
+            ("iMac12,2", navi_gpu, navi_gpu, "", False, "radbklmax=75", ["radbklmax=75"]),
+            ("iMac12,2", navi_gpu, navi_gpu, "", False, "radbklmax=50", ["radbklmax=50"]),
+            ("iMac12,2", stock_gpu, stock_gpu, "", False, "", []),
+            ("iMac12,2", navi_gpu, navi_gpu, "iMac12,2", False, "", []),
+            ("MacPro5,1", None, None, "MacPro5,1", True, "", []),
+        )
+        builder = graphics_audio.BuildGraphicsAudio
+        with patch.object(builder, "_build", builder._imac_mxm_patching):
+            for model, dgpu, gpu, custom_model, manual_override, args, expected in cases:
+                settings = SimpleNamespace(
+                    computer=SimpleNamespace(gpus=[gpu] if gpu else [], dgpu=replace(dgpu) if dgpu else None),
+                    custom_model=custom_model, metal_build=manual_override,
+                    imac_vendor="AMD", imac_model="Navi" if manual_override else "",
+                )
+                config = {
+                    "#Revision": {},
+                    "DeviceProperties": {"Add": {}},
+                    "Kernel": {"Add": [{"BundlePath": "WhateverGreen.kext", "Enabled": True}]},
+                    "NVRAM": {"Add": {guid: {"boot-args": args}}},
+                }
+                builder(model, settings, config)
+                boot_args = config["NVRAM"]["Add"][guid]["boot-args"].split()
+                if [arg for arg in boot_args if arg.startswith("radbklmax=")] != expected or not all(arg in boot_args for arg in args.split()):
+                    raise AssertionError(f"Unexpected Navi backlight boot-args for {model}: {boot_args}")
+
     def _validate_configs(self) -> None:
         """
         Validates build modules
         """
+
+        self._validate_navi_backlight()
 
         # First run is with default settings
         self._build_prebuilt()
