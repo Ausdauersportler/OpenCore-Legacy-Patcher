@@ -1,0 +1,100 @@
+name: CI - Build Unsigned (Fork)
+
+on:
+  push:
+    paths-ignore:
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      universal_binaries_url:
+        description: 'Optional URL to a custom Universal-Binaries.dmg (leave empty to use upstream PatcherSupportPkg)'
+        required: false
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Unsigned App & PKG
+    runs-on: macos-15-intel
+    if: github.repository_owner != 'dortania'
+
+    env:
+      PYTHON: /Library/Frameworks/Python.framework/Versions/3.11/bin/python3
+      branch: ${{ github.ref }}
+      commiturl: ${{ github.event.head_commit.url || format('{0}/{1}/commit/{2}', github.server_url, github.repository, github.sha) }}
+      commitdate: ${{ github.event.head_commit.timestamp }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install python.org Python 3.11
+        run: |
+          curl -fsSL https://www.python.org/ftp/python/3.11.9/python-3.11.9-macos11.pkg -o /tmp/python-3.11.9.pkg
+          sudo installer -pkg /tmp/python-3.11.9.pkg -target /
+          rm -f /tmp/python-3.11.9.pkg
+          "$PYTHON" --version
+
+      - name: Install Python Dependencies
+        run: |
+          "$PYTHON" -m pip install --upgrade pip
+          "$PYTHON" -m pip install -r requirements.txt
+
+      - name: Download Custom Universal-Binaries.dmg (Optional)
+        if: ${{ inputs.universal_binaries_url != '' }}
+        env:
+          DMG_URL: ${{ inputs.universal_binaries_url }}
+        run: |
+          curl -fsSL "$DMG_URL" -o ./Universal-Binaries.dmg
+
+      - name: Prepare Assets (--prepare-assets)
+        run: >
+          "$PYTHON" Build-Project.command
+          --run-as-individual-steps
+          --prepare-assets
+
+      - name: Prepare Application (--prepare-application)
+        run: >
+          "$PYTHON" Build-Project.command
+          --git-branch "${{ env.branch }}"
+          --git-commit-url "${{ env.commiturl }}"
+          --git-commit-date "${{ env.commitdate }}"
+          --reset-pyinstaller-cache
+          --run-as-individual-steps
+          --prepare-application
+
+      - name: Prepare Package (--prepare-package)
+        run: >
+          "$PYTHON" Build-Project.command
+          --run-as-individual-steps
+          --prepare-package
+
+      - name: Archive OpenCore-Patcher.app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent ./dist/OpenCore-Patcher.app ./dist/OpenCore-Patcher.app.zip
+
+      - name: Upload OpenCore-Patcher.app.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCore-Patcher.app.zip
+          path: ./dist/OpenCore-Patcher.app.zip
+
+      - name: Upload OpenCore-Patcher.pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCore-Patcher.pkg
+          path: ./dist/OpenCore-Patcher.pkg
+
+      - name: Upload OpenCore-Patcher-Uninstaller.pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCore-Patcher-Uninstaller.pkg
+          path: ./dist/OpenCore-Patcher-Uninstaller.pkg
+
+      - name: Upload AutoPkg-Assets.pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoPkg-Assets.pkg
+          path: ./dist/AutoPkg-Assets.pkg
