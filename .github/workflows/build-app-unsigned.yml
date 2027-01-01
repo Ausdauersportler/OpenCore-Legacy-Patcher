@@ -6,8 +6,16 @@ on:
       - 'docs/**'
   workflow_dispatch:
     inputs:
+      psp_repository:
+        description: 'PatcherSupportPkg repository to build Universal-Binaries.dmg from'
+        required: false
+        default: 'Ausdauersportler/PatcherSupportPkg'
+      psp_ref:
+        description: 'PatcherSupportPkg branch, tag, or commit'
+        required: false
+        default: 'navi-sequoia-tahoe'
       universal_binaries_url:
-        description: 'Optional URL to a custom Universal-Binaries.dmg (leave empty to use upstream PatcherSupportPkg)'
+        description: 'Optional prebuilt Universal-Binaries.dmg URL (skips building PatcherSupportPkg when set)'
         required: false
         default: ''
 
@@ -42,12 +50,87 @@ jobs:
           "$PYTHON" -m pip install --upgrade pip
           "$PYTHON" -m pip install -r requirements.txt
 
-      - name: Download Custom Universal-Binaries.dmg (Optional)
+      - name: Download Prebuilt Universal-Binaries.dmg (Optional)
         if: ${{ inputs.universal_binaries_url != '' }}
         env:
           DMG_URL: ${{ inputs.universal_binaries_url }}
         run: |
           curl -fsSL "$DMG_URL" -o ./Universal-Binaries.dmg
+
+      - name: Build Universal-Binaries.dmg from PatcherSupportPkg
+        if: ${{ inputs.universal_binaries_url == '' }}
+        env:
+          PSP_REPO: ${{ inputs.psp_repository || 'Ausdauersportler/PatcherSupportPkg' }}
+          PSP_REF: ${{ inputs.psp_ref || 'navi-sequoia-tahoe' }}
+        run: |
+          set -euo pipefail
+          PSP_DIR="${RUNNER_TEMP}/PatcherSupportPkg"
+          CERT_DIR="${RUNNER_TEMP}/psp-cert"
+          KEYCHAIN_PATH="${RUNNER_TEMP}/psp-signing.keychain-db"
+          KEYCHAIN_PASS="psp-ci-temp"
+
+          rm -rf "$PSP_DIR" "$CERT_DIR" "$KEYCHAIN_PATH"
+          mkdir -p "$CERT_DIR"
+
+          echo "Cloning ${PSP_REPO}@${PSP_REF}..."
+          git init "$PSP_DIR"
+          git -C "$PSP_DIR" remote add origin "https://github.com/${PSP_REPO}.git"
+          git -C "$PSP_DIR" fetch --depth 1 origin "$PSP_REF"
+          git -C "$PSP_DIR" checkout FETCH_HEAD
+          git -C "$PSP_DIR" log -1 --oneline
+
+          # Create an ephemeral self-signed code-signing identity so PatcherSupportPkg's
+          # ci.py can thin and re-sign all patched Mach-Os with valid DER entitlements.
+          cat > "$CERT_DIR/cert.cnf" <<'EOF'
+          [req]
+          distinguished_name = dn
+          x509_extensions = v3_codesign
+          prompt = no
+
+          [dn]
+          CN = OpenCore Legacy Patcher Software Signing
+
+          [v3_codesign]
+          basicConstraints = critical,CA:FALSE
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = critical,codeSigning
+          EOF
+
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$CERT_DIR/key.pem" \
+            -out "$CERT_DIR/cert.pem" \
+            -days 365 \
+            -config "$CERT_DIR/cert.cnf"
+
+          /usr/bin/openssl pkcs12 -export \
+            -inkey "$CERT_DIR/key.pem" \
+            -in "$CERT_DIR/cert.pem" \
+            -out "$CERT_DIR/cert.p12" \
+            -passout "pass:${KEYCHAIN_PASS}"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_DIR/cert.p12" \
+            -P "$KEYCHAIN_PASS" \
+            -A -t cert -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          EXISTING_KEYCHAINS=$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $EXISTING_KEYCHAINS
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$CERT_DIR/cert.pem"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+
+          (
+            cd "$PSP_DIR"
+            "$PYTHON" ci.py
+            touch Universal-Binaries/.signed
+            "$PYTHON" Generate-DMG.command --sign
+          )
+
+          mv "$PSP_DIR/Universal-Binaries.dmg" ./Universal-Binaries.dmg
+          rm -rf "$PSP_DIR" "$CERT_DIR"
+          ls -lh ./Universal-Binaries.dmg
 
       - name: Prepare Assets (--prepare-assets)
         run: >
