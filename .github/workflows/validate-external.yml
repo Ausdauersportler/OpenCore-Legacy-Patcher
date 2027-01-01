@@ -11,12 +11,12 @@ on:
 jobs:
   build:
     name: Validate
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     if: github.repository_owner != 'dortania'
     steps:
       - uses: actions/checkout@v4
       - name: Install Python
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install Dependencies
