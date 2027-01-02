@@ -681,11 +681,18 @@ class Computer:
 
 
     def usb_device_probe(self):
-        devices = ioreg.ioiterator_to_list(
+        devices = list(ioreg.ioiterator_to_list(
             ioreg.IOServiceGetMatchingServices(
                 ioreg.kIOMasterPortDefault, {"IOProviderClass": "IOUSBDevice"}, None
             )[1]
-        )
+        ))
+        if not devices:
+            # Tahoe may not match USB devices against IOUSBDevice.
+            devices = list(ioreg.ioiterator_to_list(
+                ioreg.IOServiceGetMatchingServices(
+                    ioreg.kIOMasterPortDefault, {"IOProviderClass": "IOUSBHostDevice"}, None
+                )[1]
+            ))
         for device in devices:
             properties = USBDevice.from_ioregistry(device)
             if properties:
