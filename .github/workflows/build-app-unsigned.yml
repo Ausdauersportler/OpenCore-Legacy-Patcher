@@ -125,6 +125,9 @@ jobs:
           "$PYTHON" -m pip install --upgrade pip
           "$PYTHON" -m pip install -r requirements.txt
 
+      - name: Build Privileged Helper Tool (Debug)
+        run: make -C ci_tooling/privileged_helper_tool debug
+
       - name: Download Prebuilt Universal-Binaries.dmg (Optional)
         if: ${{ inputs.universal_binaries_url != '' }}
         env:
