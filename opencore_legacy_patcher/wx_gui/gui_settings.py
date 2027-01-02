@@ -561,10 +561,12 @@ class SettingsFrame(wx.Frame):
                     "choices": [
                         "None",
                         "Nvidia Kepler",
+                        "Nvidia Maxwell/Pascal",
                         "AMD GCN",
                         "AMD Polaris",
                         "AMD Lexa",
                         "AMD Navi",
+                        "AMD RDNA2",
                     ],
                     "value": "None",
                     "variable": "",
@@ -1182,8 +1184,12 @@ Hardware Information:
                 self.constants.imac_model = "Lexa"
             elif "Navi" in gpu_choice:
                 self.constants.imac_model = "Navi"
+            elif "RDNA2" in gpu_choice:
+                self.constants.imac_model = "RDNA2"
             else:
                 raise Exception("Unknown GPU Model")
+            if self.constants.serial_settings == "None":
+                self.constants.serial_settings = "Minimal"
             global_settings.GlobalEnviromentSettings().write_property("GUI:imac_vendor", "AMD")
             global_settings.GlobalEnviromentSettings().write_property("GUI:metal_build", True)
             global_settings.GlobalEnviromentSettings().write_property("GUI:imac_model", self.constants.imac_model)
@@ -1192,6 +1198,8 @@ Hardware Information:
             self.constants.metal_build = True
             if "Kepler" in gpu_choice:
                 self.constants.imac_model = "Kepler"
+            elif "Maxwell" in gpu_choice or "Pascal" in gpu_choice:
+                self.constants.imac_model = "Maxwell/Pascal"
             elif "GT" in gpu_choice:
                 self.constants.imac_model = "GT"
             else:

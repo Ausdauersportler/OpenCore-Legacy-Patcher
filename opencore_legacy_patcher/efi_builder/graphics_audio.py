@@ -64,7 +64,9 @@ class BuildGraphicsAudio:
 
         if self.constants.allow_oc_everywhere is False and self.constants.serial_settings != "None":
             if not support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("WhateverGreen.kext")["Enabled"] is True:
-                support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_version, self.constants.whatevergreen_path)
+                # Use the Navi-patched WhateverGreen build (superset of stock 1.7.2; Navi patches only activate on Navi/RDNA2 GPUs)
+                # so Minimal/Moderate SMBIOS builds on iMac and MacPro3,1-5,1 do not pre-empt _amd_mxm_patch with stock WhateverGreen.
+                support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_navi_version, self.constants.whatevergreen_navi_path)
 
         # Mac Pro handling
         if self.model in model_array.MacPro:
@@ -109,7 +111,8 @@ class BuildGraphicsAudio:
                 self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " shikigva=128 unfairgva=1 -wegtree"
 
             if not support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("WhateverGreen.kext")["Enabled"] is True:
-                support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_version, self.constants.whatevergreen_path)
+                # Use the Navi-patched WhateverGreen build so MacPro3,1-5,1 with Navi/RDNA2 GPUs get the Navi fixes as well.
+                support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_navi_version, self.constants.whatevergreen_navi_path)
 
         # Web Driver specific
         if not self.constants.custom_model:
@@ -142,7 +145,7 @@ class BuildGraphicsAudio:
         iMac MXM dGPU Backlight DevicePath Detection
         """
 
-        if not self.constants.custom_model:
+        if not self.constants.custom_model and not self.constants.metal_build:
             for i, device in enumerate(self.computer.gpus):
                     logging.info(f"- Found dGPU ({i + 1}): {utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}")
                     self.config["#Revision"][f"Hardware-iMac-dGPU-{i + 1}"] = f"{utilities.friendly_hex(device.vendor_id)}:{utilities.friendly_hex(device.device_id)}"
@@ -226,6 +229,49 @@ class BuildGraphicsAudio:
         self.config["UEFI"]["Quirks"]["ReloadOptionRoms"] = True
 
 
+    def _nvidia_web_mxm_patch(self, backlight_path) -> None:
+        """
+        iMac Nvidia Maxwell/Pascal MXM Handler (Web Driver)
+        """
+
+        if not support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("WhateverGreen.kext")["Enabled"] is True:
+            support.BuildSupport(self.model, self.constants, self.config).enable_kext("WhateverGreen.kext", self.constants.whatevergreen_version, self.constants.whatevergreen_path)
+
+        nv_web_props = {
+            "@0,backlight-control": binascii.unhexlify("01000000"),
+            "@0,built-in": binascii.unhexlify("01000000"),
+            "@0,display-cfg": binascii.unhexlify("ffffffff"),
+            "@0,display-connect-flags": binascii.unhexlify("04000000"),
+            "@0,pwm-info": binascii.unhexlify("0218006478690000102700008c0a00000004000000000000"),
+            "APPL,backlight-control": binascii.unhexlify("01000000"),
+            "agdpmod": "vit9696",
+            "applbkl": binascii.unhexlify("01000000"),
+            "shikigva": 40,
+            "disable-metal": 1,
+            "force-compat": 1,
+        }
+
+        if self.model in ["iMac11,1", "iMac11,2", "iMac11,3", "iMac10,1"]:
+            logging.info("- Adding Nvidia Maxwell/Pascal Brightness Control and Web Driver patches")
+            self.config["DeviceProperties"]["Add"][backlight_path] = dict(nv_web_props)
+            if self.constants.custom_model and self.model == "iMac11,2":
+                self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"] = dict(nv_web_props)
+        elif self.model in ["iMac12,1", "iMac12,2"]:
+            logging.info("- Adding Nvidia Maxwell/Pascal Brightness Control and Web Driver patches")
+            self.config["DeviceProperties"]["Add"][backlight_path] = dict(nv_web_props)
+            logging.info("- Disabling unsupported iGPU")
+            self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x2,0x0)"] = {
+                "name": binascii.unhexlify("23646973706C6179"),
+                "class-code": binascii.unhexlify("FFFFFFFF"),
+            }
+
+        self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"].update({"nvda_drv": binascii.unhexlify("31")})
+        shutil.copy(self.constants.backlight_injector_path, self.constants.kexts_path)
+        support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("BacklightInjector.kext")["Enabled"] = True
+        self.config["UEFI"]["Quirks"]["ForgeUefiSupport"] = True
+        self.config["UEFI"]["Quirks"]["ReloadOptionRoms"] = True
+
+
     def _amd_mxm_patch(self, backlight_path) -> None:
         """
         iMac AMD GCN and Navi MXM Handler
@@ -249,23 +295,29 @@ class BuildGraphicsAudio:
             logging.info("- Adding iMac9,1 Brightness Control and DRM patches")
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("BacklightInjector.kext", self.constants.backlight_injectorA_version, self.constants.backlight_injectorA_path)
 
-        if not self.constants.custom_model:
+        if not self.constants.custom_model and not self.constants.metal_build:
             if self.computer.dgpu.device_id == 0x7340:
                 logging.info(f"- Adding AMD RX5500XT vBIOS injection")
                 self.config["DeviceProperties"]["Add"][backlight_path] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1, "ATY,bin_image": binascii.unhexlify(video_bios_data.RX5500XT_64K) }
                 logging.info(f"- Adding AMD RX5500XT boot-args")
                 self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " agdpmod=pikera applbkl=3"
+            elif self.computer.dgpu.device_id == 0x73FF:
+                logging.info(f"- Adding AMD RX6600M vBIOS injection")
+                self.config["DeviceProperties"]["Add"][backlight_path] = {"model": "AMD Radeon RX6600M", "shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1, "ATY,bin_image": binascii.unhexlify(video_bios_data.RX6600M_64K) }
+                logging.info(f"- Adding AMD RX6600M boot-args")
+                self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " agdpmod=pikera applbkl=3"
             elif self.computer.dgpu.device_id_unspoofed == 0x6981:
                 logging.info(f"- Adding AMD WX3200 device spoofing")
-                self.config["DeviceProperties"]["Add"][backlight_path] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1, "model": "AMD Radeon Pro WX 3200", "device-id": binascii.unhexlify("FF67")}
+                self.config["DeviceProperties"]["Add"][backlight_path] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1, "model": "AMD Radeon Pro WX 3200", "device-id": binascii.unhexlify("FF67"), "no-gfx-spoof": binascii.unhexlify("01000000")}
             else:
                 self.config["DeviceProperties"]["Add"][backlight_path] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1}
         else:
              self.config["DeviceProperties"]["Add"][backlight_path] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1}
 
         if self.constants.custom_model and self.model == "iMac11,2":
-            # iMac11,2 can have either PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0) or PciRoot(0x0)/Pci(0x1,0x0)/Pci(0x0,0x0)
-            # Set both properties when we cannot run hardware detection
+            # Stock iMac11,2 (2-core Clarkdale) puts the PCIe x16 root port at Pci(0x1,0x0),
+            # while a 4-core Lynnfield CPU upgrade (same LGA1156 socket as iMac11,1/11,3) moves it to Pci(0x3,0x0).
+            # Set both properties when we cannot run hardware detection.
             self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"] = {"shikigva": 128, "unfairgva": 1, "agdpmod": "pikera", "rebuild-device-tree": 1, "enable-gva-support": 1}
         if self.model in ["iMac12,1", "iMac12,2"]:
             logging.info("- Disabling unsupported iGPU")
@@ -275,7 +327,7 @@ class BuildGraphicsAudio:
             }
         elif self.model in ["iMac9,1", "iMac10,1"]:
             support.BuildSupport(self.model, self.constants, self.config).enable_kext("AAAMouSSE.kext", self.constants.mousse_version, self.constants.mousse_path)
-        if self.computer and self.computer.dgpu:
+        if not self.constants.custom_model and not self.constants.metal_build and self.computer and self.computer.dgpu:
             if self.computer.dgpu.arch == device_probe.AMD.Archs.Legacy_GCN_7000:
                 logging.info("- Adding Legacy GCN Power Gate Patches")
                 self.config["DeviceProperties"]["Add"][backlight_path].update({
@@ -304,11 +356,13 @@ class BuildGraphicsAudio:
             self.config["DeviceProperties"]["Add"][backlight_path].update({
                 "model": "AMD Radeon Pro WX 3200",
                 "device-id": binascii.unhexlify("FF67"),
+                "no-gfx-spoof": binascii.unhexlify("01000000"),
             })
             if self.model == "iMac11,2":
                 self.config["DeviceProperties"]["Add"]["PciRoot(0x0)/Pci(0x3,0x0)/Pci(0x0,0x0)"].update({
                     "model": "AMD Radeon Pro WX 3200",
                     "device-id": binascii.unhexlify("FF67"),
+                    "no-gfx-spoof": binascii.unhexlify("01000000"),
                 })
         elif self.constants.imac_model == "Navi":
             logging.info("- Adding Navi Spoofing Patches")
@@ -321,6 +375,19 @@ class BuildGraphicsAudio:
                 "enable-gva-support": 1
             }
             logging.info(f"- Adding AMD RX5500XT boot-args")
+            self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " agdpmod=pikera applbkl=3"
+        elif self.constants.imac_model == "RDNA2":
+            logging.info("- Adding RDNA2 Spoofing Patches")
+            navi_backlight_path = backlight_path+"/Pci(0x0,0x0)/Pci(0x0,0x0)"
+            self.config["DeviceProperties"]["Add"][navi_backlight_path] = {
+                "model": "AMD Radeon RX6600M",
+                "ATY,bin_image": binascii.unhexlify(video_bios_data.RX6600M_64K),
+                "shikigva": 128,
+                "unfairgva": 1,
+                "rebuild-device-tree": 1,
+                "enable-gva-support": 1
+            }
+            logging.info(f"- Adding AMD RX6600M boot-args")
             self.config["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"] += " agdpmod=pikera applbkl=3"
 
 
@@ -493,7 +560,10 @@ class BuildGraphicsAudio:
             if self.constants.imac_vendor == "AMD":
                 self._amd_mxm_patch(self.gfx0_path)
             elif self.constants.imac_vendor == "Nvidia":
-                self._nvidia_mxm_patch(self.gfx0_path)
+                if self.constants.imac_model == "Maxwell/Pascal":
+                    self._nvidia_web_mxm_patch(self.gfx0_path)
+                else:
+                    self._nvidia_mxm_patch(self.gfx0_path)
             else:
                 logging.info("- Failed to find vendor")
         elif not self.constants.custom_model and self.model in model_array.LegacyGPU and self.computer.dgpu:
@@ -510,6 +580,8 @@ class BuildGraphicsAudio:
                 self._amd_mxm_patch(self.gfx0_path)
             elif self.computer.dgpu.arch == device_probe.NVIDIA.Archs.Kepler:
                 self._nvidia_mxm_patch(self.gfx0_path)
+            elif self.computer.dgpu.arch in [device_probe.NVIDIA.Archs.Maxwell, device_probe.NVIDIA.Archs.Pascal]:
+                self._nvidia_web_mxm_patch(self.gfx0_path)
 
     def _ioaccel_workaround(self) -> None:
         """
